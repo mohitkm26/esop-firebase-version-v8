@@ -82,7 +82,7 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
   }, [vestingEvents, grant?.vestingSchedule])
 
   const status = grant?.status || 'issued'
-  const isAccepted = status === 'accepted'
+  const isAccepted = ['accepted', 'active', 'exercised'].includes(status)
   const isRejected = status === 'rejected'
   const isFinal = isAccepted || isRejected
 
@@ -168,7 +168,7 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
         <div id="grant-letter-container" style={{ overflowX: 'auto' }}>
           <GrantLetterDocument
             grant={grant} employee={employee} branding={branding} schedule={schedule}
-            nomination={isFinal ? grant?.nomination : canAct ? nomination : null}
+            nomination={grant?.nomination ?? (canAct ? nomination : null)}
           />
         </div>
 

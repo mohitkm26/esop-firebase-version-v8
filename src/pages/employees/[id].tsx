@@ -8,12 +8,13 @@ import Layout from '@/components/layout/Layout'
 import Link from 'next/link'
 import { fmtDate, fmtN, today, computeVesting } from '@/lib/utils'
 import { logAudit } from '@/lib/audit'
+import GrantLetterView from '@/components/GrantLetterView'
 
 export default function EmployeeDetail() {
   const router = useRouter()
   const { id } = router.query as { id: string }
   const { user, profile } = useAuth()
-  const { companyId } = usePlan()
+  const { companyId, companyData } = usePlan()
   const [emp, setEmp]         = useState<any>(null)
   const [grants, setGrants]   = useState<any[]>([])
   const [exercises, setExercises] = useState<any[]>([])
@@ -23,6 +24,19 @@ export default function EmployeeDetail() {
   const [saving, setSaving]   = useState(false)
   const [busy, setBusy]       = useState(true)
   const [exitDate, setExitDate] = useState('')
+  const [letter, setLetter]   = useState<{ grant: any; vesting: any[] } | null>(null)
+  const [letterBusy, setLetterBusy] = useState('')
+
+  async function openLetter(grant: any) {
+    if (!companyId) return
+    setLetterBusy(grant.id)
+    try {
+      const snap = await getDocs(query(collection(db,'companies',companyId,'vestingEvents'), where('grantId','==',grant.id)))
+      const vesting = snap.docs.map(d=>({id:d.id,...d.data()} as any)).filter(v => v.optionsCount > 0)
+      setLetter({ grant, vesting })
+    } catch (e: any) { alert('Could not load the grant letter: ' + e.message) }
+    setLetterBusy('')
+  }
 
   useEffect(() => {
     if (!id || !companyId) return
@@ -170,11 +184,31 @@ export default function EmployeeDetail() {
                     <td>{g.grantType||'—'}</td>
                     <td>{fmtN(g.totalOptions||0)}</td>
                     <td><span className={STATUS_BADGE[g.status]||'badge badge-muted'}>{g.status||'—'}</span></td>
-                    <td><Link href={`/grants/${g.id}`} className="btn btn-ghost btn-xs">View →</Link></td>
+                    <td style={{ whiteSpace:'nowrap' }}>
+                      {g.acceptedAt && (g.signedLetterUrl
+                        ? <a href={g.signedLetterUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-xs">Signed Letter</a>
+                        : <button onClick={()=>openLetter(g)} disabled={letterBusy===g.id} className="btn btn-secondary btn-xs">{letterBusy===g.id?'Loading...':'Signed Letter'}</button>
+                      )}
+                      <Link href={`/grants/${g.id}`} className="btn btn-ghost btn-xs">View →</Link>
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {letter && (
+          <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.72)', display:'flex', alignItems:'center', justifyContent:'center', zIndex:100, padding:20 }}>
+            <div style={{ width:'100%', maxWidth:980, maxHeight:'92vh', overflow:'auto', background:'var(--bg)', border:'1px solid var(--border)', borderRadius:14 }}>
+              <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', padding:'12px 16px' }}>
+                <h3 className="section-title">Signed Grant Letter — {letter.grant.grantNumber}</h3>
+                <button onClick={()=>setLetter(null)} className="btn btn-ghost btn-sm">✕ Close</button>
+              </div>
+              <div style={{ padding:16 }}>
+                <GrantLetterView grant={letter.grant} employee={emp} company={companyData} vestingEvents={letter.vesting} companyId={companyId || undefined} readOnly />
+              </div>
+            </div>
           </div>
         )}
 
