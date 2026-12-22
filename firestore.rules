@@ -89,9 +89,10 @@ service cloud.firestore {
           || isOwnGrant(companyId);
         allow create: if canEdit(companyId) || isSuperAdmin();
         allow update: if (canEdit(companyId) && (!resource.data.locked || isSuperAdmin()))
-          || (isOwnGrant(companyId) &&
+          || (isOwnGrant(companyId) && !resource.data.get('locked', false) &&
               request.resource.data.diff(resource.data).affectedKeys()
-                .hasOnly(['status','acceptedAt','rejectedAt','rejectionReason','acceptedBy','locked','updatedAt']));
+                .hasOnly(['status','acceptedAt','rejectedAt','rejectionReason','acceptedBy','locked','updatedAt',
+                         'acceptanceMethod','nomination','rejectedBy']));
         allow delete: if isAdmin(companyId) || isSuperAdmin();
       }
       match /vestingEvents/{docId} {
