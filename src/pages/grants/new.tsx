@@ -177,13 +177,9 @@ export default function NewGrant() {
         })
       }
       await batch.commit()
-      await routeGrantForApproval({
-        companyId,
-        grantId: grantRef.id,
-        employeeEmail: selEmp.email,
-        employeeName: selEmp.name,
-        grant: { grantNumber, grantDate: form.grantDate, grantType: form.grantType, totalOptions, exercisePrice }
-      }, company)
+      try {
+        await routeGrantForApproval({ companyId, grantId: grantRef.id })
+      } catch (e: any) { alert('The grant was saved, but the email failed: ' + e.message) }
       await logAudit({ companyId, userId: user!.uid, userEmail: profile?.email || '', action: 'grant_created', entityType: 'grant', entityId: grantRef.id, entityLabel: grantNumber, after: { grantNumber, totalOptions, status: 'issued' } })
       router.push(`/grants/${grantRef.id}`)
     } catch (e: any) { alert('Error: ' + e.message); setSaving(false) }

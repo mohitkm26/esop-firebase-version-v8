@@ -1,3 +1,5 @@
+import { loadPlans } from '@/lib/plan-context'
+import { DEFAULT_PLANS, planFeatureList, priceLabel } from '@/lib/plans'
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/router'
 import Link from 'next/link'
@@ -30,20 +32,23 @@ const BLOG_PREVIEW = [
 ]
 
 export default function Landing() {
-  const { user, profile, loading, effectiveRole } = useAuth()
+  const { user, profile, loading, effectiveRole, needsSignup } = useAuth()
+  const [plans, setPlans] = useState(DEFAULT_PLANS)
+  useEffect(() => { loadPlans().then(setPlans) }, [])
   const router = useRouter()
   const [contact, setContact] = useState({ name:'', email:'', company:'', message:'' })
   const [submitted, setSubmitted] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
+    if (!loading && user && needsSignup) { router.replace('/onboarding'); return }
     if (loading) return
     if (user && profile) {
       if (effectiveRole === 'superAdmin') router.replace('/admin')
       else if (effectiveRole === 'employee') router.replace('/employee-portal')
       else router.replace('/dashboard')
     }
-  }, [loading, user, profile, effectiveRole])
+  }, [loading, user, profile, effectiveRole, needsSignup])
 
   async function submitContact(e: React.FormEvent) {
     e.preventDefault()
@@ -134,11 +139,7 @@ export default function Landing() {
             <p style={{ fontSize:16, color:'var(--text2)' }}>Start free. Upgrade when you need more.</p>
           </div>
           <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fill,minmax(280px,1fr))', gap:20, maxWidth:900, margin:'0 auto' }}>
-            {[
-              { name:'Basic', price:'Free', desc:'For early-stage startups', color:'#6b6b6b', features:['Up to 50 employees','Unlimited grants','Vesting schedules','CSV upload','Employee portal'] },
-              { name:'Pro', price:'₹2,999/mo', desc:'For growing companies', color:'#2d5fa8', features:['Everything in Basic','Valuations (409A)','ESOP cost reports','Advanced analytics','Email grant letters'], popular:true },
-              { name:'Advanced', price:'₹7,999/mo', desc:'For enterprise-ready teams', color:'#c8922a', features:['Everything in Pro','Full audit logs','eSignature support','API access','Priority support'] },
-            ].map(p => (
+            {plans.map(d => ({ name: d.name, price: priceLabel(d), desc: '', color: d.id === 'pro' ? '#2d5fa8' : d.id === 'advanced' ? '#c8922a' : '#6b6b6b', popular: d.id === 'pro', features: planFeatureList(d) })).map(p => (
               <div key={p.name} className="card" style={{ borderRadius:16, border: p.popular ? '2px solid var(--info)' : '1px solid var(--border)', position:'relative' }}>
                 {p.popular && <div style={{ position:'absolute', top:-12, left:'50%', transform:'translateX(-50%)', background:'var(--info)', color:'#fff', fontSize:10, fontWeight:700, padding:'3px 10px', borderRadius:10, whiteSpace:'nowrap' }}>MOST POPULAR</div>}
                 <div style={{ fontWeight:800, fontSize:18, color:p.color }}>{p.name}</div>

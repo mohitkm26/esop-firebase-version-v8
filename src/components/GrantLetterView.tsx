@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import Head from 'next/head'
-import { doc, getDoc, serverTimestamp, updateDoc } from 'firebase/firestore'
+import { doc, getDoc } from 'firebase/firestore'
+import { apiPost } from '@/lib/api'
 import { db } from '@/lib/firebase'
 import { useAuth } from '@/lib/auth-context'
 import GrantLetterDocument, { EMPTY_NOMINATION, Nomination } from '@/components/GrantLetterDocument'
@@ -21,7 +22,6 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
   const [branding, setBranding] = useState<BrandingConfig>({})
   const [showOTP, setShowOTP] = useState(false)
   const [otpStep, setOtpStep] = useState<'send' | 'enter'>('send')
-  const [otpHash, setOtpHash] = useState('')
   const [otpValue, setOtpValue] = useState('')
   const [otpErr, setOtpErr] = useState('')
   const [showReject, setShowReject] = useState(false)
@@ -90,14 +90,7 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
   async function sendOTP() {
     setActionBusy(true); setOtpErr('')
     try {
-      const email = employee?.email || profile?.email
-      const res = await fetch('/api/otp', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'generate', email, purpose: 'grant_acceptance' }),
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error)
-      setOtpHash(data.hash)
+      await apiPost('/api/otp', { action: 'send', grantId: grant.id })
       setOtpStep('enter')
     } catch (e: any) { setOtpErr(e.message || 'Failed to send OTP') }
     setActionBusy(false)
@@ -107,22 +100,8 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
     if (!otpValue || otpValue.length !== 6) { setOtpErr('Enter the 6-digit OTP'); return }
     setActionBusy(true); setOtpErr('')
     try {
-      const email = employee?.email || profile?.email
-      const res = await fetch('/api/otp', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'verify', email, otp: otpValue, hash: otpHash }),
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error)
-      // OTP valid — record acceptance
-      const updates: Record<string, any> = {
-        status: 'accepted', acceptedAt: serverTimestamp(),
-        acceptedBy: email || '', locked: true, updatedAt: serverTimestamp(),
-        acceptanceMethod: 'otp_verified',
-        nomination: isMinor ? nomination : { ...nomination, guardianName: '', guardianRelationship: '', guardianAddress: '' },
-      }
-      await updateDoc(doc(db, 'companies', grantDocPathCompanyId, 'grants', grant.id), updates)
-      onGrantUpdated?.(updates)
+      const res = await apiPost<any>('/api/otp', { action: 'verify', grantId: grant.id, otp: otpValue, nomination })
+      onGrantUpdated?.({ status: 'accepted', acceptedAt: new Date().toISOString(), acceptedBy: user?.email || '', locked: true, acceptanceMethod: 'otp_verified', nomination: res.nomination })
       setToast('✅ Grant accepted and locked. Your acceptance has been recorded.')
       setShowOTP(false)
     } catch (e: any) { setOtpErr(e.message || 'OTP verification failed') }
@@ -132,14 +111,9 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
   async function rejectGrant() {
     setActionBusy(true)
     try {
-      const updates: Record<string, any> = {
-        status: 'rejected', rejectedAt: serverTimestamp(),
-        rejectedBy: employee?.email || profile?.email || '',
-        rejectionReason: rejectReason || null, updatedAt: serverTimestamp(),
-      }
-      await updateDoc(doc(db, 'companies', grantDocPathCompanyId, 'grants', grant.id), updates)
-      onGrantUpdated?.(updates)
-      setToast('Grant rejected. HR has been notified.')
+      await apiPost('/api/otp', { action: 'reject', grantId: grant.id, reason: rejectReason })
+      onGrantUpdated?.({ status: 'rejected', rejectedAt: new Date().toISOString(), rejectedBy: user?.email || '', rejectionReason: rejectReason || null })
+      setToast('Grant rejected.')
       setShowReject(false)
     } catch (e: any) { setToast('Error: ' + e.message) }
     setActionBusy(false)
@@ -206,7 +180,7 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
             {otpStep === 'send' ? (
               <div>
                 <p style={{ marginBottom: 12 }}><strong>Accept via OTP Verification</strong></p>
-                <p style={{ fontSize: 13, marginBottom: 16 }}>An OTP will be sent to <strong>{employee?.email || profile?.email}</strong>. Enter it to confirm your acceptance.</p>
+                <p style={{ fontSize: 13, marginBottom: 16 }}>An OTP will be sent to <strong>{user?.email}</strong>. Enter it to confirm your acceptance.</p>
                 {otpErr && <div className="alert alert-danger mb-3">{otpErr}</div>}
                 <div style={{ display: 'flex', gap: 10 }}>
                   <button onClick={sendOTP} disabled={actionBusy} className="btn btn-primary btn-sm">{actionBusy ? 'Sending...' : 'Send OTP'}</button>
@@ -215,7 +189,7 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
               </div>
             ) : (
               <div>
-                <p style={{ marginBottom: 12 }}><strong>Enter the 6-digit OTP</strong> sent to {employee?.email || profile?.email}</p>
+                <p style={{ marginBottom: 12 }}><strong>Enter the 6-digit OTP</strong> sent to {user?.email}</p>
                 {otpErr && <div className="alert alert-danger mb-3">{otpErr}</div>}
                 <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end' }}>
                   <div>

@@ -8,6 +8,7 @@ import Layout from '@/components/layout/Layout'
 import Link from 'next/link'
 import { fmtDate, fmtN, today, computeVesting } from '@/lib/utils'
 import { logAudit } from '@/lib/audit'
+import { apiPost } from '@/lib/api'
 import GrantLetterView from '@/components/GrantLetterView'
 
 export default function EmployeeDetail() {
@@ -68,7 +69,7 @@ export default function EmployeeDetail() {
         }
       }
 
-      const nextForm = { ...form, personal_id: normalizedPersonalId || null }
+      const nextForm = { ...form, email: (form.email || '').trim().toLowerCase(), personal_email: (form.personal_email || '').trim().toLowerCase(), personal_id: normalizedPersonalId || null }
       await updateDoc(doc(db,'companies',companyId,'employees',id), { ...nextForm, updatedAt: serverTimestamp() })
       await logAudit({ companyId, userId:user!.uid, userEmail:profile?.email||'', action:'employee_updated', entityType:'employee', entityId:id, entityLabel:nextForm.name, before, after:nextForm })
       setEmp({ ...nextForm }); setForm(nextForm); setEditing(false)
@@ -110,7 +111,10 @@ export default function EmployeeDetail() {
           <div style={{ display:'flex', gap:8 }}>
             <span className={`badge ${emp.status==='exited'?'badge-red':'badge-green'}`}>{emp.status||'active'}</span>
             {emp.status !== 'exited' && !editing && (
-              <button onClick={()=>setEditing(true)} className="btn btn-secondary btn-sm">Edit</button>
+              <>
+                <button onClick={async()=>{ try { await apiPost('/api/invite', { employeeId: id, companyId }); alert('Invite emailed.') } catch (e:any) { alert(e.message) } }} className="btn btn-secondary btn-sm">Send invite</button>
+                <button onClick={()=>setEditing(true)} className="btn btn-secondary btn-sm">Edit</button>
+              </>
             )}
           </div>
         </div>
@@ -119,7 +123,7 @@ export default function EmployeeDetail() {
         <div className="card mb-4">
           {editing ? (
             <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:14 }}>
-              {[['name','Name'],['email','Email'],['employeeId','Employee ID'],['personal_id','Personal ID'],['department','Department'],['designation','Designation'],['joiningDate','Joining Date']].map(([k,label]) => (
+              {[['name','Name'],['email','Email'],['personal_email','Personal Email'],['employeeId','Employee ID'],['personal_id','Personal ID'],['department','Department'],['designation','Designation'],['joiningDate','Joining Date']].map(([k,label]) => (
                 <div key={k}>
                   <label className="label">{label}</label>
                   <input type={k==='joiningDate'?'date':'text'} className="input" value={form[k]||''} onChange={e=>setForm((f:any)=>({...f,[k]:e.target.value}))}/>
@@ -132,7 +136,7 @@ export default function EmployeeDetail() {
             </div>
           ) : (
             <div style={{ display:'grid', gridTemplateColumns:'repeat(3,1fr)', gap:16 }}>
-              {[['Email',emp.email],['Personal ID',emp.personal_id||'—'],['Department',emp.department||'—'],['Designation',emp.designation||'—'],['Joining Date',fmtDate(emp.joiningDate)],['Employee ID',emp.employeeId||'—'],['Exit Date',emp.exitDate?fmtDate(emp.exitDate):'—']].map(([k,v]) => (
+              {[['Email',emp.email],['Personal Email',emp.personal_email||'—'],['Personal ID',emp.personal_id||'—'],['Department',emp.department||'—'],['Designation',emp.designation||'—'],['Joining Date',fmtDate(emp.joiningDate)],['Employee ID',emp.employeeId||'—'],['Exit Date',emp.exitDate?fmtDate(emp.exitDate):'—']].map(([k,v]) => (
                 <div key={k}><div className="text-xs text-muted" style={{ marginBottom:2 }}>{k}</div><div style={{ fontWeight:600, fontSize:13 }}>{v}</div></div>
               ))}
             </div>

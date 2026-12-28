@@ -1,28 +1,19 @@
-// Email template renderer — loads templates from Firestore and substitutes variables
-import { db } from './firebase'
-import { doc, getDoc } from 'firebase/firestore'
-
 export type TemplateKey =
   | 'user_invite' | 'employee_invite' | 'grant_issued' | 'grant_acceptance_reminder'
   | 'grant_accepted' | 'grant_rejected' | 'vesting_milestone' | 'exit_portal_access'
   | 'plan_upgraded' | 'invoice_generated' | 'password_reset'
 
-export interface TemplateVariables {
-  employeeName?: string; companyName?: string; grantNumber?: string; grantDate?: string
-  grantType?: string; totalOptions?: string; exercisePrice?: string; loginLink?: string
-  tempPassword?: string; role?: string; vestDate?: string; vestOptions?: string
-  planName?: string; invoiceNumber?: string; amount?: string; acceptDeadline?: string
-  portalLink?: string; [key: string]: string | undefined
-}
+export const renderTemplate = (html: string, vars: Record<string, string>) =>
+  html.replace(/\{\{(\w+)\}\}/g, (_, key) => vars[key] ?? `{{${key}}}`)
 
 export const DEFAULT_TEMPLATES: Record<TemplateKey, { subject: string; bodyHtml: string }> = {
   user_invite: {
     subject: 'You are invited to {{companyName}} ESOP Manager',
-    bodyHtml: `<p>Hi {{employeeName}},</p><p>You have been invited to join <strong>{{companyName}}</strong> on ESOP Manager as <strong>{{role}}</strong>.</p><p><strong>Temporary Password:</strong> {{tempPassword}}</p><p><a href="{{loginLink}}" style="background:#111827;color:#fff;padding:10px 18px;text-decoration:none;border-radius:6px;display:inline-block;">Login to ESOP Manager</a></p><p style="color:#6b7280;font-size:12px">Please change your password after first login.</p>`,
+    bodyHtml: `<p>Hi {{employeeName}},</p><p>You have been invited to join <strong>{{companyName}}</strong> on ESOP Manager as <strong>{{role}}</strong>.</p><p><a href="{{loginLink}}" style="background:#111827;color:#fff;padding:10px 18px;text-decoration:none;border-radius:6px;display:inline-block;">Set your password</a></p><p>Then sign in at <a href="{{portalLink}}">{{portalLink}}</a>. The password link expires; if it has, use "Forgot password" on the sign-in page.</p>`,
   },
   employee_invite: {
     subject: 'Welcome to {{companyName}} Employee ESOP Portal',
-    bodyHtml: `<p>Hi {{employeeName}},</p><p>Your employee account has been created on <strong>{{companyName}}</strong>'s ESOP portal.</p><p><strong>Temporary Password:</strong> {{tempPassword}}</p><p><a href="{{loginLink}}" style="background:#2d5fa8;color:#fff;padding:10px 18px;text-decoration:none;border-radius:6px;display:inline-block;">Access Employee Portal</a></p>`,
+    bodyHtml: `<p>Hi {{employeeName}},</p><p>Your account has been created on <strong>{{companyName}}</strong>'s ESOP portal.</p><p><a href="{{loginLink}}" style="background:#111827;color:#fff;padding:10px 18px;text-decoration:none;border-radius:6px;display:inline-block;">Set your password</a></p><p>Then sign in at <a href="{{portalLink}}">{{portalLink}}</a>. The password link expires; if it has, use "Forgot password" on the sign-in page.</p>`,
   },
   grant_issued: {
     subject: 'Your ESOP Grant Letter — {{grantNumber}}',
@@ -60,29 +51,4 @@ export const DEFAULT_TEMPLATES: Record<TemplateKey, { subject: string; bodyHtml:
     subject: 'Reset your ESOP Manager password',
     bodyHtml: `<p>Hi {{employeeName}},</p><p>A password reset was requested for your account. Click below to reset:</p><p><a href="{{loginLink}}" style="background:#111827;color:#fff;padding:10px 18px;text-decoration:none;border-radius:6px;display:inline-block;">Reset Password</a></p><p style="color:#6b7280;font-size:12px">If you did not request this, ignore this email.</p>`,
   },
-}
-
-export function renderTemplate(templateHtml: string, vars: TemplateVariables): string {
-  return templateHtml.replace(/\{\{(\w+)\}\}/g, (_, key) => vars[key] ?? `{{${key}}}`)
-}
-
-export async function getEmailTemplate(
-  companyId: string, key: TemplateKey, vars: TemplateVariables
-): Promise<{ subject: string; bodyHtml: string; bodyText: string }> {
-  try {
-    const snap = await getDoc(doc(db, 'companies', companyId, 'emailTemplates', key))
-    if (snap.exists()) {
-      const t = snap.data() as { subject: string; bodyHtml: string; enabled?: boolean }
-      if (t.enabled !== false) {
-        const subject  = renderTemplate(t.subject || '', vars)
-        const bodyHtml = renderTemplate(t.bodyHtml || '', vars)
-        return { subject, bodyHtml, bodyText: bodyHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() }
-      }
-    }
-  } catch (_) { /* fallback to default */ }
-  const def = DEFAULT_TEMPLATES[key]
-  if (!def) throw new Error(`No template found for key: ${key}`)
-  const subject  = renderTemplate(def.subject, vars)
-  const bodyHtml = renderTemplate(def.bodyHtml, vars)
-  return { subject, bodyHtml, bodyText: bodyHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() }
 }

@@ -17,7 +17,7 @@ export default function AdminUsers() {
   useEffect(() => { if (!loading && (!user || !isSuperAdmin(profile?.role))) router.push('/dashboard') }, [user, profile, loading])
   useEffect(() => {
     if (!user) return
-    getDocs(query(collection(db,'profiles'), orderBy('email')))
+    getDocs(query(collection(db,'users'), orderBy('email')))
       .then(snap => { setUsers(snap.docs.map(d=>({id:d.id,...d.data()}))); setBusy(false) })
   }, [user])
 

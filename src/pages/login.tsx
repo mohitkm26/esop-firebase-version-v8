@@ -1,29 +1,20 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useAuth } from '@/lib/auth-context'
+import { useState } from 'react'
 import { useRouter } from 'next/router'
 import { auth, db } from '@/lib/firebase'
-import { signInWithPopup, GoogleAuthProvider, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth'
+import { signInWithPopup, GoogleAuthProvider, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, sendEmailVerification, signInWithCustomToken } from 'firebase/auth'
 import Link from 'next/link'
-import { findEmployeeEmailByPersonalId } from '@/lib/personal-id-lookup'
-import { collection, getDocs, query, where, limit } from 'firebase/firestore'
+import { apiPost } from '@/lib/api'
 
 export default function Login() {
   const router = useRouter()
   const [mode, setMode] = useState<'signin'|'signup'|'reset'>('signin')
   const [identifier, setIdentifier] = useState('')
   const [password, setPassword] = useState('')
+  const { authError } = useAuth()
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
   const [loading, setLoading] = useState(false)
-
-  const inviteEmail = useMemo(() => typeof router.query.email === 'string' ? router.query.email.toLowerCase() : '', [router.query.email])
-
-  useEffect(() => {
-    if (!router.isReady || typeof window === 'undefined') return
-    if (!inviteEmail) return
-    setMode('signin')
-    setIdentifier(inviteEmail)
-    setMsg('Invite detected. Please sign in with your login ID and temporary password.')
-  }, [inviteEmail, router.isReady])
 
   async function googleLogin() {
     setLoading(true); setError('')
@@ -48,54 +39,26 @@ export default function Login() {
 
       } else if (mode === 'signup') {
         if (!isEmailInput) { setError('Signup requires a valid email address.'); setLoading(false); return }
-        await createUserWithEmailAndPassword(auth, normalizedInput, password)
-        router.replace('/')
+        const cred = await createUserWithEmailAndPassword(auth, normalizedInput, password)
+        await sendEmailVerification(cred.user)
+        router.replace('/onboarding')
 
       } else {
-        const signInEmail = isEmailInput
-          ? normalizedInput
-          : await findEmployeeEmailByPersonalId(db, normalizedInput)
-
-        if (!signInEmail) {
-          setError('No employee record found for this Personal ID.')
-          setLoading(false)
-          return
-        }
-
         try {
-          await signInWithEmailAndPassword(auth, signInEmail, password)
+          if (isEmailInput) await signInWithEmailAndPassword(auth, normalizedInput, password)
+          else {
+            const { token } = await apiPost<{ token: string }>('/api/personal-login', { personalId: normalizedInput, password })
+            await signInWithCustomToken(auth, token)
+          }
           router.replace('/')
         } catch (signInErr: any) {
-          if (signInErr.code === 'auth/user-not-found' || signInErr.code === 'auth/invalid-credential') {
-            const invSnap = await getDocs(query(
-              collection(db, 'invites'),
-              where('email', '==', signInEmail),
-              where('tempPassword', '==', password),
-              where('status', '==', 'pending'),
-              limit(1)
-            ))
-            if (invSnap.empty) {
-              setError('Invalid email or password.')
-            } else {
-              try {
-                await createUserWithEmailAndPassword(auth, signInEmail, password)
-                router.replace('/')
-              } catch (createErr: any) {
-                if (createErr.code === 'auth/email-already-in-use') {
-                  setError('Account exists but password is wrong. Use "Forgot password?" to reset.')
-                } else {
-                  setError(createErr.message || 'Could not create account. Contact your admin.')
-                }
-              }
-            }
-          } else {
-            const codes: Record<string, string> = {
-              'auth/wrong-password':    'Incorrect password.',
-              'auth/invalid-email':     'Please enter a valid email address.',
-              'auth/too-many-requests': 'Too many attempts. Please wait a moment.',
-            }
-            setError(codes[signInErr.code] || signInErr.message || 'Authentication failed.')
+          const codes: Record<string, string> = {
+            'auth/invalid-credential': 'Invalid email or password.',
+            'auth/wrong-password':     'Incorrect password.',
+            'auth/invalid-email':      'Please enter a valid email address.',
+            'auth/too-many-requests':  'Too many attempts. Please wait a moment.',
           }
+          setError(codes[signInErr.code] || signInErr.message || 'Authentication failed.')
         }
       }
     } catch (e: any) {
@@ -129,7 +92,7 @@ export default function Login() {
             {mode==='signin'?'Welcome back':mode==='signup'?'Create account':'Reset password'}
           </h2>
 
-          {error && <div className="alert alert-danger mb-4">{error}</div>}
+          {(error || authError) && <div className="alert alert-danger mb-4">{error || authError}</div>}
           {msg && <div className="alert alert-success mb-4">{msg}</div>}
 
           <>
