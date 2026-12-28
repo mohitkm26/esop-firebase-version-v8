@@ -1,26 +1,18 @@
 import { useEffect, useMemo, useState } from 'react'
 import Head from 'next/head'
-import { doc, getDoc, serverTimestamp, updateDoc } from 'firebase/firestore'
+import { doc, getDoc } from 'firebase/firestore'
+import { apiPost } from '@/lib/api'
 import { db } from '@/lib/firebase'
 import { useAuth } from '@/lib/auth-context'
-import { fmtC, fmtDate, fmtN } from '@/lib/utils'
-import CompanyLetterhead from '@/components/CompanyLetterhead'
+import GrantLetterDocument, { EMPTY_NOMINATION, Nomination } from '@/components/GrantLetterDocument'
 
 type VestingRow = { id?: string; vestDate?: string; date?: string; optionsCount?: number; quantity?: number }
-type BrandingConfig = { logoUrl?: string; companyName?: string; address?: string; website?: string; email?: string; footerText?: string; signatoryName?: string; signatoryTitle?: string; signatorySignatureUrl?: string; tandcTemplate?: string }
+type BrandingConfig = { logoUrl?: string; companyName?: string; address?: string; website?: string; email?: string; footerText?: string; signatoryName?: string; signatoryTitle?: string; signatorySignatureUrl?: string; tandcTemplate?: string; schemeName?: string }
 type Props = {
   grant: any; employee: any; company: any
   vestingEvents?: VestingRow[]; companyId?: string
   onGrantUpdated?: (updates: Record<string, any>) => void
   readOnly?: boolean
-}
-
-const fmtDT = (value: any) => {
-  if (!value) return ''
-  const date = typeof value?.toDate === 'function' ? value.toDate() : new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) +
-    ' at ' + date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
 export default function GrantLetterView({ grant, employee, company, vestingEvents = [], companyId, onGrantUpdated, readOnly }: Props) {
@@ -30,11 +22,24 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
   const [branding, setBranding] = useState<BrandingConfig>({})
   const [showOTP, setShowOTP] = useState(false)
   const [otpStep, setOtpStep] = useState<'send' | 'enter'>('send')
-  const [otpHash, setOtpHash] = useState('')
   const [otpValue, setOtpValue] = useState('')
   const [otpErr, setOtpErr] = useState('')
   const [showReject, setShowReject] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
+  const [nomination, setNomination] = useState<Nomination>({ ...EMPTY_NOMINATION, ...(grant?.nomination || {}) })
+  const [nomErr, setNomErr] = useState('')
+
+  const isMinor = !!nomination.age && Number(nomination.age) < 18
+
+  function startAccept() {
+    const required: (keyof Nomination)[] = ['nomineeName', 'relationship', 'address', 'age']
+    if (isMinor) required.push('guardianName', 'guardianRelationship', 'guardianAddress')
+    if (required.some(k => !nomination[k].trim())) {
+      setNomErr(isMinor ? 'Complete the nominee and guardian details before accepting.' : 'Complete the nominee details before accepting.')
+      return
+    }
+    setNomErr(''); setShowOTP(true); setOtpStep('send')
+  }
 
   const grantDocPathCompanyId = companyId || profile?.companyId || grant?.companyId || company?.id
 
@@ -54,6 +59,7 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
         website: (b as any).website || (c as any).website || '',
         email: (b as any).email || (c as any).contactEmail || '',
         footerText: (b as any).footerText || '',
+        schemeName: (c as any).esopSchemeName || '',
         signatoryName: (c as any).signatoryName || '',
         signatoryTitle: (c as any).signatoryTitle || '',
         signatorySignatureUrl: (c as any).signatorySignatureUrl || '',
@@ -76,7 +82,7 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
   }, [vestingEvents, grant?.vestingSchedule])
 
   const status = grant?.status || 'issued'
-  const isAccepted = status === 'accepted'
+  const isAccepted = ['accepted', 'active', 'exercised'].includes(status)
   const isRejected = status === 'rejected'
   const isFinal = isAccepted || isRejected
 
@@ -84,14 +90,7 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
   async function sendOTP() {
     setActionBusy(true); setOtpErr('')
     try {
-      const email = employee?.email || profile?.email
-      const res = await fetch('/api/otp', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'generate', email, purpose: 'grant_acceptance' }),
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error)
-      setOtpHash(data.hash)
+      await apiPost('/api/otp', { action: 'send', grantId: grant.id })
       setOtpStep('enter')
     } catch (e: any) { setOtpErr(e.message || 'Failed to send OTP') }
     setActionBusy(false)
@@ -101,21 +100,8 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
     if (!otpValue || otpValue.length !== 6) { setOtpErr('Enter the 6-digit OTP'); return }
     setActionBusy(true); setOtpErr('')
     try {
-      const email = employee?.email || profile?.email
-      const res = await fetch('/api/otp', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'verify', email, otp: otpValue, hash: otpHash }),
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error)
-      // OTP valid — record acceptance
-      const updates: Record<string, any> = {
-        status: 'accepted', acceptedAt: serverTimestamp(),
-        acceptedBy: email || '', locked: true, updatedAt: serverTimestamp(),
-        acceptanceMethod: 'otp_verified',
-      }
-      await updateDoc(doc(db, 'companies', grantDocPathCompanyId, 'grants', grant.id), updates)
-      onGrantUpdated?.(updates)
+      const res = await apiPost<any>('/api/otp', { action: 'verify', grantId: grant.id, otp: otpValue, nomination })
+      onGrantUpdated?.({ status: 'accepted', acceptedAt: new Date().toISOString(), acceptedBy: user?.email || '', locked: true, acceptanceMethod: 'otp_verified', nomination: res.nomination })
       setToast('✅ Grant accepted and locked. Your acceptance has been recorded.')
       setShowOTP(false)
     } catch (e: any) { setOtpErr(e.message || 'OTP verification failed') }
@@ -125,14 +111,9 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
   async function rejectGrant() {
     setActionBusy(true)
     try {
-      const updates: Record<string, any> = {
-        status: 'rejected', rejectedAt: serverTimestamp(),
-        rejectedBy: employee?.email || profile?.email || '',
-        rejectionReason: rejectReason || null, updatedAt: serverTimestamp(),
-      }
-      await updateDoc(doc(db, 'companies', grantDocPathCompanyId, 'grants', grant.id), updates)
-      onGrantUpdated?.(updates)
-      setToast('Grant rejected. HR has been notified.')
+      await apiPost('/api/otp', { action: 'reject', grantId: grant.id, reason: rejectReason })
+      onGrantUpdated?.({ status: 'rejected', rejectedAt: new Date().toISOString(), rejectedBy: user?.email || '', rejectionReason: rejectReason || null })
+      setToast('Grant rejected.')
       setShowReject(false)
     } catch (e: any) { setToast('Error: ' + e.message) }
     setActionBusy(false)
@@ -143,16 +124,10 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
     if (!content) { alert('Grant content not found'); return }
     const w = window.open('', '_blank')
     if (!w) { alert('Popup blocked. Please allow popups.'); return }
-    w.document.write(`<html><head><title>Grant Letter — ${grant?.grantNumber}</title><style>
-      body{font-family:Arial,sans-serif;padding:32px;color:#000;max-width:800px;margin:0 auto}
-      h2,h3{margin-top:20px}table{width:100%;border-collapse:collapse}
-      th,td{padding:8px 12px;border:1px solid #ddd;text-align:left}th{background:#f3f4f6}
-      .letterhead{border-bottom:2px solid #c9a14a;margin-bottom:24px;padding-bottom:12px}
-      .accepted-stamp{padding:8px 14px;background:#e6f4ea;color:#1e7e34;display:inline-block;border-radius:6px;margin:8px 0}
-      .no-print{display:none}@media print{body{margin:0}}
-    </style></head><body>${content.innerHTML}</body></html>`)
+    w.document.write(`<html><head><title>Grant Letter — ${grant?.grantNumber}</title><style>body{margin:0;background:#fff}</style></head><body>${content.innerHTML}</body></html>`)
     w.document.close()
-    setTimeout(() => { w.print(); w.close() }, 500)
+    Promise.all(Array.from(w.document.images).map(img => img.complete ? null : new Promise(done => { img.onload = img.onerror = done })))
+      .then(() => setTimeout(() => { w.print(); w.close() }, 300))
   }
 
   const isEmployee = profile?.role === 'employee'
@@ -164,96 +139,40 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
       <div style={{ maxWidth: 900, margin: '0 auto', border: '1px solid var(--border)', borderRadius: 12, background: 'var(--bg)', overflow: 'hidden' }}>
 
         {/* Letter content */}
-        <div id="grant-letter-container" style={{ padding: 32, lineHeight: 1.7 }}>
-          <CompanyLetterhead branding={branding} />
-
-          <div style={{ marginBottom: 20 }}>
-            <p style={{ marginBottom: 8 }}>Date: {fmtDate(grant?.grantDate)}</p>
-            <p style={{ marginBottom: 0 }}>To,</p>
-            <p style={{ marginBottom: 0 }}><strong>{employee?.name || grant?.employeeName || '—'}</strong></p>
-            {employee?.designation && <p style={{ marginBottom: 0, color: 'var(--text2)' }}>{employee.designation}{employee.department ? ` — ${employee.department}` : ''}</p>}
-          </div>
-
-          <p><strong>Subject: Grant of Employee Stock Options / {grant?.grantType || 'ESOP'} under the Company ESOS</strong></p>
-          <p>Dear {(employee?.name || grant?.employeeName || 'Employee')?.split(' ')[0]},</p>
-          <p>We are pleased to inform you that the Board of Directors of <strong>{branding.companyName}</strong>, at its meeting held on {fmtDate(grant?.grantDate)}, has approved the grant of stock options to you under the Company's Employee Stock Option Scheme (ESOS) on the following terms and conditions:</p>
-
-          <h3 style={{ borderBottom: '1px solid var(--border)', paddingBottom: 8, marginTop: 24 }}>Grant Details</h3>
-          <table className="tbl" style={{ marginBottom: 24 }}>
-            <tbody>
-              <tr><td><strong>Grant Reference Number</strong></td><td style={{ fontFamily: 'monospace', fontWeight: 700 }}>{grant?.grantNumber}</td></tr>
-              <tr><td><strong>Grant Date</strong></td><td>{fmtDate(grant?.grantDate)}</td></tr>
-              <tr><td><strong>Grant Type</strong></td><td>{grant?.grantType}</td></tr>
-              <tr><td><strong>Number of Options Granted</strong></td><td style={{ fontWeight: 700 }}>{fmtN(grant?.totalOptions || 0)}</td></tr>
-              <tr><td><strong>Exercise Price per Option</strong></td><td>{fmtC(grant?.exercisePrice || 0)}</td></tr>
-              <tr><td><strong>Vesting Start Date</strong></td><td>{fmtDate(grant?.vestingStartDate)}</td></tr>
-              <tr><td><strong>Vesting Period</strong></td><td>{grant?.vestingPeriod || 48} months</td></tr>
-              <tr><td><strong>Cliff Period</strong></td><td>{grant?.vestingCliff || 12} months</td></tr>
-              {employee?.employeeCode && <tr><td><strong>Employee Code</strong></td><td>{employee.employeeCode}</td></tr>}
-            </tbody>
-          </table>
-
-          <h3 style={{ borderBottom: '1px solid var(--border)', paddingBottom: 8 }}>Vesting Schedule</h3>
-          <table className="tbl" style={{ marginBottom: 24, pageBreakInside: 'avoid' }}>
-            <thead><tr><th>#</th><th>Vesting Date</th><th>Options Vesting</th><th>Cumulative</th></tr></thead>
-            <tbody>
-              {schedule.length === 0
-                ? <tr><td colSpan={4} style={{ color: 'var(--text3)', textAlign: 'center' }}>No vesting schedule available.</td></tr>
-                : (() => { let cum = 0; return schedule.map((r, i) => { cum += r.options || 0; return (<tr key={i}><td>{i + 1}</td><td>{fmtDate(r.date)}</td><td>{fmtN(r.options || 0)}</td><td>{fmtN(cum)}</td></tr>) }) })()
-              }
-            </tbody>
-          </table>
-
-          <h3 style={{ borderBottom: '1px solid var(--border)', paddingBottom: 8 }}>Authorised Signatory</h3>
-          <div style={{ marginBottom: 24 }}>
-            <p>For and on behalf of {branding.companyName}</p>
-            <div style={{ marginTop: 24, borderTop: '1px solid var(--border)', paddingTop: 8, display: 'inline-block', minWidth: 200 }}>
-              {branding.signatorySignatureUrl && (
-                <img src={branding.signatorySignatureUrl} alt="Signatory signature" style={{ height: 56, objectFit: 'contain', marginBottom: 8 }} />
-              )}
-              <div style={{ fontWeight: 600 }}>{branding.signatoryName || '________________'}</div>
-              <div style={{ fontSize: 12, color: 'var(--text2)' }}>{branding.signatoryTitle || '________________'}</div>
-            </div>
-          </div>
-
-          {/* Acceptance Section */}
-          <h3 style={{ borderBottom: '1px solid var(--border)', paddingBottom: 8 }}>Employee Acceptance</h3>
-          {isAccepted ? (
-            <div style={{ marginBottom: 24 }}>
-              <div style={{ background: '#e6f4ea', border: '1px solid #a7d7b0', borderRadius: 8, padding: '12px 16px', color: '#1a6b3c', marginBottom: 12 }}>
-                <strong>✅ Digitally accepted</strong> by {grant.acceptedBy || employee?.name || 'Employee'}<br />
-                <span style={{ fontSize: 12 }}>Accepted on: {fmtDT(grant.acceptedAt)}</span>
-                {grant.acceptanceMethod === 'otp_verified' && <span style={{ fontSize: 11, marginLeft: 8, background: 'rgba(0,0,0,0.08)', padding: '2px 6px', borderRadius: 4 }}>OTP Verified</span>}
-              </div>
-              <p>I, {employee?.name || grant?.employeeName}, hereby confirm that I have read and understood the terms of this grant and accept the same unconditionally.</p>
-            </div>
-          ) : isRejected ? (
-            <div style={{ background: 'rgba(239,68,68,0.06)', border: '1px solid rgba(239,68,68,0.2)', borderRadius: 8, padding: '12px 16px', marginBottom: 24 }}>
-              <strong>❌ Rejected</strong> by {grant.rejectedBy || 'Employee'} on {fmtDT(grant.rejectedAt)}
-              {grant.rejectionReason && <p style={{ margin: '8px 0 0', fontSize: 13 }}>Reason: {grant.rejectionReason}</p>}
-            </div>
-          ) : (
-            <div style={{ marginBottom: 24 }}>
-              <p>I, ______________________, hereby confirm that I have read and understood the terms of this grant and accept the same unconditionally.</p>
-              <div style={{ marginTop: 16, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 24 }}>
-                <div><div>Employee Signature: ____________________</div><div style={{ marginTop: 8 }}>Date: ____________________</div></div>
-                <div><div>Name: ____________________</div><div style={{ marginTop: 8 }}>Employee Code: ____________________</div></div>
-              </div>
-            </div>
-          )}
-
-          {/* T&C Annexure */}
-          {branding.tandcTemplate && (
-            <>
-              <h3 style={{ borderTop: '2px solid var(--border)', paddingTop: 24, marginTop: 24 }}>Annexure — Terms and Conditions</h3>
-              <div style={{ whiteSpace: 'pre-wrap', fontSize: 13, color: 'var(--text2)', lineHeight: 1.75 }}>{branding.tandcTemplate}</div>
-            </>
-          )}
-
-          {branding.footerText && (
-            <div style={{ borderTop: '1px solid var(--border)', marginTop: 32, paddingTop: 12, fontSize: 11, color: 'var(--text3)' }}>{branding.footerText}</div>
-          )}
+        <div id="grant-letter-container" style={{ overflowX: 'auto' }}>
+          <GrantLetterDocument
+            grant={grant} employee={employee} branding={branding} schedule={schedule}
+            nomination={grant?.nomination ?? (canAct ? nomination : null)}
+          />
         </div>
+
+        {isRejected && grant?.rejectionReason && (
+          <div style={{ padding: '12px 20px', fontSize: 13 }}><strong>Rejection reason:</strong> {grant.rejectionReason}</div>
+        )}
+
+        {/* Nomination details, captured before signing */}
+        {canAct && (
+          <div style={{ padding: '16px 24px', borderTop: '1px solid var(--border)' }}>
+            <p style={{ marginBottom: 12 }}><strong>Nomination details</strong> (required to accept)</p>
+            {nomErr && <div className="alert alert-danger mb-3">{nomErr}</div>}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 12 }}>
+              {([
+                ['nomineeName', 'Nominee name in full'], ['relationship', 'Relationship with employee'],
+                ['address', 'Nominee address'], ['age', 'Nominee age'],
+                ...(isMinor ? [['guardianName', 'Guardian name in full'], ['guardianRelationship', 'Guardian relationship with nominee'], ['guardianAddress', 'Guardian address']] : []),
+              ] as [keyof Nomination, string][]).map(([key, label]) => (
+                <div key={key}>
+                  <label className="label">{label}</label>
+                  <input
+                    className="input" type={key === 'age' ? 'number' : 'text'} min={0} value={nomination[key]}
+                    disabled={showOTP && otpStep === 'enter'}
+                    onChange={e => setNomination(n => ({ ...n, [key]: e.target.value }))}
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* OTP Accept Modal */}
         {showOTP && (
@@ -261,7 +180,7 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
             {otpStep === 'send' ? (
               <div>
                 <p style={{ marginBottom: 12 }}><strong>Accept via OTP Verification</strong></p>
-                <p style={{ fontSize: 13, marginBottom: 16 }}>An OTP will be sent to <strong>{employee?.email || profile?.email}</strong>. Enter it to confirm your acceptance.</p>
+                <p style={{ fontSize: 13, marginBottom: 16 }}>An OTP will be sent to <strong>{user?.email}</strong>. Enter it to confirm your acceptance.</p>
                 {otpErr && <div className="alert alert-danger mb-3">{otpErr}</div>}
                 <div style={{ display: 'flex', gap: 10 }}>
                   <button onClick={sendOTP} disabled={actionBusy} className="btn btn-primary btn-sm">{actionBusy ? 'Sending...' : 'Send OTP'}</button>
@@ -270,7 +189,7 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
               </div>
             ) : (
               <div>
-                <p style={{ marginBottom: 12 }}><strong>Enter the 6-digit OTP</strong> sent to {employee?.email || profile?.email}</p>
+                <p style={{ marginBottom: 12 }}><strong>Enter the 6-digit OTP</strong> sent to {user?.email}</p>
                 {otpErr && <div className="alert alert-danger mb-3">{otpErr}</div>}
                 <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end' }}>
                   <div>
@@ -314,7 +233,7 @@ export default function GrantLetterView({ grant, employee, company, vestingEvent
             {canAct && !showOTP && !showReject && (
               <>
                 <button className="btn btn-danger btn-sm" onClick={() => setShowReject(true)}>✕ Reject Grant</button>
-                <button className="btn btn-success btn-sm" onClick={() => { setShowOTP(true); setOtpStep('send') }}>✓ Accept Grant</button>
+                <button className="btn btn-success btn-sm" onClick={startAccept}>✓ Accept Grant</button>
               </>
             )}
           </div>

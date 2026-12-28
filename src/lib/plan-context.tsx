@@ -1,14 +1,11 @@
 import { createContext, useContext, useEffect, useState, ReactNode } from 'react'
 import { db } from './firebase'
-import { doc, getDoc, setDoc } from 'firebase/firestore'
+import { collection, doc, getDoc, getDocs } from 'firebase/firestore'
 import { useAuth } from './auth-context'
-import { hasFeatureAccess } from './feature-gate'
+import { DEFAULT_PLANS, Feature, mergePlans, PlanDef } from './plans'
 
-export type Plan = 'basic' | 'pro' | 'advanced'
-
-export type Feature =
-  | 'valuation' | 'esop_cost' | 'reports' | 'audit_logs'
-  | 'bulk_upload' | 'email_letters' | 'employee_portal_auth'
+export type Plan = string
+export type { Feature }
 
 export interface CompanyData {
   companyName?: string; logoUrl?: string; letterheadUrl?: string
@@ -24,39 +21,40 @@ export interface CompanyData {
 }
 
 interface PlanCtx {
-  plan: Plan; companyId: string; companyData: CompanyData|null
+  plan: Plan; planDef: PlanDef; plans: PlanDef[]; companyId: string; companyData: CompanyData|null
   loading: boolean; can: (f: Feature) => boolean
   refreshCompany: () => Promise<void>
 }
 
 const Ctx = createContext<PlanCtx>({
-  plan:'basic', companyId:'', companyData:null,
+  plan:'basic', planDef:DEFAULT_PLANS[0], plans:DEFAULT_PLANS, companyId:'', companyData:null,
   loading:true, can:()=>false, refreshCompany:async()=>{}
 })
 export const usePlan = () => useContext(Ctx)
 
+// Public: also used by the pricing page.
+export async function loadPlans(): Promise<PlanDef[]> {
+  try {
+    const snap = await getDocs(collection(db, 'platform_plans'))
+    return mergePlans(snap.docs.map(d => ({ ...d.data(), id: d.id })))
+  } catch { return DEFAULT_PLANS }
+}
+
 export function PlanProvider({ children }: { children: ReactNode }) {
   const { user, profile, loading: authLoading } = useAuth()
   const [plan, setPlan]           = useState<Plan>('basic')
+  const [plans, setPlans]         = useState<PlanDef[]>(DEFAULT_PLANS)
   const [companyId, setCompanyId] = useState('')
   const [companyData, setCompanyData] = useState<CompanyData|null>(null)
   const [loading, setLoading]     = useState(true)
 
   async function loadCompany(cid: string) {
     setCompanyId(cid)
-    const snap = await getDoc(doc(db,'companies',cid))
-    if (!snap.exists()) {
-      await setDoc(doc(db,'companies',cid), {
-        companyId: cid, plan:'basic', createdAt: new Date().toISOString(),
-        onboarded: false, currency:'INR', grantExpiryDays:30,
-        vestingCliff:12, vestingPeriod:48, exerciseWindowDays:90,
-      })
-      setPlan('basic'); setCompanyData({ plan:'basic' })
-    } else {
-      const data = snap.data() as CompanyData
-      const eff = (data.planExpiry && new Date(data.planExpiry) < new Date()) ? 'basic' : (data.plan||'basic')
-      setPlan(eff as Plan); setCompanyData(data)
-    }
+    const [list, snap] = await Promise.all([loadPlans(), getDoc(doc(db,'companies',cid))])
+    setPlans(list)
+    const data = snap.exists() ? snap.data() as CompanyData : null
+    const expired = data?.planExpiry && new Date(data.planExpiry) < new Date()
+    setPlan(expired ? 'basic' : data?.plan || 'basic'); setCompanyData(data)
   }
 
   const refreshCompany = async () => {
@@ -65,13 +63,13 @@ export function PlanProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (authLoading) return
-    if (!user || !profile) { setLoading(false); return }
-    const cid = profile.companyId || user.uid
-    loadCompany(cid).finally(() => setLoading(false))
+    if (!user || !profile?.companyId) { setLoading(false); return }
+    loadCompany(profile.companyId).catch(e => console.error(e)).finally(() => setLoading(false))
   }, [user, profile, authLoading])
 
-  const can = (f: Feature) => hasFeatureAccess(plan, f)
-  return <Ctx.Provider value={{ plan, companyId, companyData, loading, can, refreshCompany }}>{children}</Ctx.Provider>
+  const planDef = plans.find(p => p.id === plan) || plans.find(p => p.id === 'basic') || DEFAULT_PLANS[0]
+  const can = (f: Feature) => planDef.features.includes(f)
+  return <Ctx.Provider value={{ plan, planDef, plans, companyId, companyData, loading, can, refreshCompany }}>{children}</Ctx.Provider>
 }
 
 export const PLAN_LABELS: Record<Plan,string> = {

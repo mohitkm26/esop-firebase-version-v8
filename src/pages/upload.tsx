@@ -38,7 +38,7 @@ function parseVestingSchedule(raw: string, totalOptions: number): { entries: Par
 
 export default function Upload() {
   const { user, profile, loading } = useAuth()
-  const { companyId } = usePlan()
+  const { companyId, planDef } = usePlan()
   const router = useRouter()
   const [mode, setMode] = useState<Mode>('employees')
   const [preview, setPreview] = useState<any[]>([])
@@ -76,7 +76,7 @@ export default function Upload() {
   function downloadTemplate() {
     if (mode === 'employees') {
       downloadBlob(
-        'employee_id,name,email,department,designation,joining_date,esop_eligible\nEMP-001,Rahul Sharma,rahul@company.com,Engineering,SDE-II,2024-01-15,true',
+        'employee_id,name,email,personal_email,department,designation,joining_date,esop_eligible\nEMP-001,Rahul Sharma,rahul@company.com,Engineering,SDE-II,2024-01-15,true',
         'employees_template.csv'
       )
     } else {
@@ -127,8 +127,9 @@ export default function Upload() {
         try {
           if (!r.name || !r.email) { errs[i] = 'Name and email required'; continue }
           if (existingEmails.has(r.email.toLowerCase())) { errs[i] = 'Email already exists'; continue }
+          if (planDef.employeeLimit && existingEmails.size >= planDef.employeeLimit) { errs[i] = `Plan limit of ${planDef.employeeLimit} employees reached`; continue }
           await addDoc(collection(db, 'companies', companyId, 'employees'), {
-            name: r.name, email: r.email.toLowerCase(), employeeId: r.employee_id || '',
+            name: r.name, email: r.email.toLowerCase(), personal_email: (r.personal_email || '').toLowerCase(), employeeId: r.employee_id || '',
             department: r.department || '', designation: r.designation || '',
             joiningDate: parseFlexDate(r.joining_date) || today(),
             exitDate: parseFlexDate(r.exit_date) || null,
@@ -149,6 +150,7 @@ export default function Upload() {
       empSnap.docs.forEach(d => {
         const data = d.data()
         if (data.email) empByEmail[data.email.toLowerCase()] = { id: d.id, ...data }
+        if (data.personal_email) empByEmail[data.personal_email.toLowerCase()] = { id: d.id, ...data }
         if (data.workEmail) empByEmail[data.workEmail.toLowerCase()] = { id: d.id, ...data }
       })
       const existingNums = grantSnap.docs.map(d => (d.data() as any).grantNumber || '')
@@ -233,29 +235,25 @@ export default function Upload() {
     const companySnap = await getDoc(doc(db, 'companies', companyId))
     const company = companySnap.exists() ? companySnap.data() : {}
 
+    const failures: string[] = []
     for (const g of grantsToProcess) {
       try {
         if (bulkAction === 'send_email') {
-          await routeGrantForApproval({
-            companyId,
-            grantId: g.id,
-            employeeEmail: g.employeeEmail,
-            employeeName: g.employeeName,
-            grant: { grantNumber: g.grantNumber, grantDate: g.grantDate, grantType: g.grantType, totalOptions: g.totalOptions, exercisePrice: g.exercisePrice }
-          }, company)
+          await routeGrantForApproval({ companyId, grantId: g.id })
         } else if (bulkAction === 'mark_sent') {
           await updateDoc(doc(db, 'companies', companyId, 'grants', g.id), { status: 'issued', issuedAt: serverTimestamp(), updatedAt: serverTimestamp() })
         } else if (bulkAction === 'mark_accepted') {
           await updateDoc(doc(db, 'companies', companyId, 'grants', g.id), { status: 'accepted', locked: true, acceptedAt: serverTimestamp(), acceptedBy: 'admin-bulk', acceptanceMethod: 'bulk_admin', updatedAt: serverTimestamp() })
         }
         setBulkDone(d => d + 1)
-      } catch (e: any) { console.error('Bulk action failed for', g.grantNumber, e.message) }
+      } catch (e: any) { failures.push(`${g.grantNumber}: ${e.message}`) }
     }
 
     await logAudit({ companyId, userId: user!.uid, userEmail: profile?.email || '', action: 'grant_issued', entityType: 'grant', entityId: 'bulk', entityLabel: `Bulk ${bulkAction}: ${grantsToProcess.length} grants` })
     await loadDraftGrants()
     setSelectedDrafts(new Set())
     setBulkProcessing(false)
+    if (failures.length) alert(`${failures.length} failed:\n${failures.join('\n')}`)
   }
 
   function toggleDraft(id: string) {

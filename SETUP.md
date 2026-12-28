@@ -1,52 +1,32 @@
-# ESOP Manager V8 — Setup Guide
+# ESOP Manager — Setup Guide
 
-## Quick Start
+## 1. Environment variables (Vercel → Settings → Environment Variables, or `.env.local`)
 
-### Prerequisites
-- Node.js 18+
-- Firebase CLI: `npm install -g firebase-tools`
-- A Firebase project with Firestore, Auth, Storage, Hosting enabled
+| Name | Value |
+|---|---|
+| NEXT_PUBLIC_FIREBASE_API_KEY, _AUTH_DOMAIN, _PROJECT_ID, _STORAGE_BUCKET, _MESSAGING_SENDER_ID, _APP_ID | Firebase Console → Project settings → Your apps |
+| NEXT_PUBLIC_APP_URL | The app's address, e.g. https://your-app.vercel.app |
+| FIREBASE_SERVICE_ACCOUNT | Firebase Console → Project settings → Service accounts → Generate new private key. Paste the whole JSON. **Secret.** |
+| SUPER_ADMIN_EMAILS | Platform owner email(s), comma separated |
+| OTP_SECRET | A long random string (32+ characters). **Secret.** |
+| RESEND_API_KEY | From resend.com. **Secret.** |
+| RESEND_FROM_EMAIL | An address on a domain verified in Resend, e.g. `ESOP Manager <esop@yourdomain.com>` |
 
-### 1. Configure Firebase credentials
-Fill in `.env.local` with your Firebase project keys:
+Redeploy after changing any variable.
 
-```
-NEXT_PUBLIC_FIREBASE_API_KEY=
-NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=
-NEXT_PUBLIC_FIREBASE_PROJECT_ID=
-NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=
-NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=
-NEXT_PUBLIC_FIREBASE_APP_ID=
+## 2. Firebase
+- Authentication → Sign-in method: enable **Email/Password** and **Google**.
+- Authentication → Settings → Authorized domains: add the app's domain.
+- Publish `firestore.rules` and `storage.rules` (console or `firebase deploy --only firestore:rules,storage`).
+  Storage rules read Firestore, so accept the permission prompt on first publish.
 
-# App + email delivery
-NEXT_PUBLIC_APP_URL=http://localhost:3000
-RESEND_API_KEY=
-RESEND_FROM_EMAIL=ESOP Manager <no-reply@yourdomain.com>
-```
+## 3. Run
+`npm install && npm run dev`. Host on Vercel: the app needs server routes, so static hosting does not work.
 
-### 2. Enable Firebase Auth methods
-In Firebase Console → Authentication → Sign-in method:
-- Enable **Google**
-- Enable **Email/Password**
-
-### 3. Install and build
-```bash
-npm install
-npm run build
-```
-
-### 4. Deploy
-```bash
-firebase login
-firebase use --add
-firebase deploy --only hosting
-firebase deploy --only firestore:rules
-```
-
-### 5. First Login
-Visit your hosted URL → Sign in → You become superAdmin automatically.
-
----
+## Upgrading from the earlier version
+- Back up current rules before publishing the new ones.
+- Check Firestore `users` for unexpected `superAdmin` accounts and remove them.
+- Delete the `invites` collection (it holds temporary passwords) and resend invites to anyone who has not signed in.
 
 ## Architecture
 
@@ -63,19 +43,11 @@ companies/{companyId}/notifications
 companies/{companyId}/tickets
 
 users/{uid}        ← global user profiles
-invites/{id}       ← invite links + delivery status (token, status, inviteLink, emailStatus)
+otps/{id}          ← hashed one-time codes (server only)
+platform_plans/{id} ← plan price, features, employee limit
 contact_requests/  ← public contact form submissions
 ```
 
 ## Roles
 superAdmin → companyAdmin → financeAdmin / hrAdmin / editor / employee / auditor / support
 
-## Bug Fixes in V8
-1. Grant numbers: G-2026-001 format (no scientific notation)
-2. Exercise validation: Cannot exceed vested shares
-3. Employee exit: Cannot grant to exited employees
-4. True subcollection multi-tenancy
-5. Public landing page at /
-6. Upload CSV includes exercise_price
-7. Grant edit lock until accepted
-8. Dual-role user routing (employee + editor sees both views)

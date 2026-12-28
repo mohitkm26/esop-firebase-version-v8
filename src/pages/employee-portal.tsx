@@ -7,7 +7,6 @@ import { collection, getDocs, query, where, orderBy, doc, getDoc } from 'firebas
 import { useAuth } from '@/lib/auth-context'
 import { fmtN, fmtC, fmtDate, getLatestValuation, computeVesting, computeVestingStatus } from '@/lib/utils'
 import Head from 'next/head'
-import { findEmployeeByAuthEmail } from '@/lib/employee-lookup'
 import GrantLetterView from '@/components/GrantLetterView'
 
 const EMPLOYEE_LINK_ERROR = 'Your email is not linked to any employee record. Please contact HR to update your details.'
@@ -59,15 +58,6 @@ export default function EmployeePortal() {
     if (loading || !user || !profile) return
     if (canEdit(effectiveRole)) { router.replace('/dashboard'); return }
     if (effectiveRole === 'employee' && profile.employeeId) { loadData(profile.employeeId); return }
-    if (effectiveRole === 'employee') {
-      findEmployeeByAuthEmail(db, profile.email)
-        .then(linked => {
-          if (linked && linked.companyId === profile.companyId) loadData(linked.employeeId)
-          else setErr(EMPLOYEE_LINK_ERROR)
-        })
-        .catch(() => setErr(EMPLOYEE_LINK_ERROR))
-      return
-    }
     setErr(EMPLOYEE_LINK_ERROR)
   }, [user, profile, loading, effectiveRole, employeeView])
 

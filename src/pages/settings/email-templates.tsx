@@ -6,17 +6,18 @@ import { useAuth } from '@/lib/auth-context'
 import { usePlan } from '@/lib/plan-context'
 import Layout from '@/components/layout/Layout'
 import { canAdmin } from '@/lib/roles'
-import { DEFAULT_TEMPLATES, type TemplateKey } from '@/lib/email-renderer'
+import { DEFAULT_TEMPLATES, type TemplateKey } from '@/lib/email-templates'
+import { apiPost } from '@/lib/api'
 
 const TEMPLATE_META: Record<TemplateKey, { label: string; description: string; variables: string[] }> = {
-  user_invite:               { label: 'User Invite',          description: 'Sent when a new admin/HR user is invited',              variables: ['employeeName','companyName','role','tempPassword','loginLink'] },
-  employee_invite:           { label: 'Employee Invite',      description: 'Sent when an employee portal account is created',       variables: ['employeeName','companyName','tempPassword','loginLink'] },
+  user_invite:               { label: 'User Invite',          description: 'Sent when a new admin/HR user is invited',              variables: ['employeeName','companyName','role','loginLink'] },
+  employee_invite:           { label: 'Employee Invite',      description: 'Sent when an employee portal account is created',       variables: ['employeeName','companyName','loginLink'] },
   grant_issued:              { label: 'Grant Issued',         description: 'Sent when a new grant is issued to an employee',        variables: ['employeeName','companyName','grantNumber','grantDate','grantType','totalOptions','exercisePrice','acceptDeadline','portalLink'] },
   grant_acceptance_reminder: { label: 'Acceptance Reminder',  description: 'Sent periodically until grant is accepted',            variables: ['employeeName','companyName','grantNumber','acceptDeadline','portalLink'] },
   grant_accepted:            { label: 'Grant Accepted',       description: 'Confirmation to employee after accepting a grant',      variables: ['employeeName','companyName','grantNumber'] },
   grant_rejected:            { label: 'Grant Rejected',       description: 'Notification after an employee rejects a grant',       variables: ['employeeName','companyName','grantNumber'] },
   vesting_milestone:         { label: 'Vesting Milestone',    description: 'Sent when options vest successfully',                  variables: ['employeeName','companyName','grantNumber','vestDate','vestOptions','portalLink'] },
-  exit_portal_access:        { label: 'Exit Portal Access',   description: 'Sent to exited employee with personal email access',   variables: ['employeeName','companyName','tempPassword','loginLink'] },
+  exit_portal_access:        { label: 'Exit Portal Access',   description: 'Sent to exited employee with personal email access',   variables: ['employeeName','companyName','loginLink'] },
   plan_upgraded:             { label: 'Plan Updated',         description: 'Sent when company plan changes',                       variables: ['companyName','planName'] },
   invoice_generated:         { label: 'Invoice Generated',    description: 'Sent when an invoice is created',                     variables: ['companyName','invoiceNumber','amount'] },
   password_reset:            { label: 'Password Reset',       description: 'Sent when user requests password reset',               variables: ['employeeName','loginLink'] },
@@ -82,15 +83,7 @@ export default function EmailTemplatesPage() {
     if (!testEmail) { alert('Enter a test email address'); return }
     setTesting(true)
     try {
-      await fetch('/api/send-email', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: 'rendered', to: testEmail,
-          subject: `[TEST] ${form.subject.replace(/\{\{[^}]+\}\}/g, 'Sample')}`,
-          html: form.bodyHtml.replace(/\{\{[^}]+\}\}/g, '<em style="background:#fff3cd;padding:1px 3px">sample</em>'),
-          text: 'Test email from ESOP Manager',
-        }),
-      })
+      await apiPost('/api/send-email', { type: 'test', to: testEmail, companyId })
       setOk(`Test email sent to ${testEmail}`)
     } catch (e: any) { setOk('Failed to send test: ' + e.message) }
     setTimeout(() => setOk(''), 4000)

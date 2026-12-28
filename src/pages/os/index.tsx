@@ -10,6 +10,10 @@ import Layout from '@/components/layout/Layout'
 import { fmtDate, fmtN, fmtC } from '@/lib/utils'
 import { isSuperAdmin } from '@/lib/roles'
 import Link from 'next/link'
+import { apiPost } from '@/lib/api'
+import { Feature, FEATURES, mergePlans, priceLabel } from '@/lib/plans'
+
+const EMPTY_PLAN = { name: '', price: '', billingCycle: 'annual', features: [] as Feature[], employeeLimit: '' }
 
 type OSTab = 'dashboard' | 'companies' | 'plans' | 'cohorts' | 'tickets' | 'invoices' | 'team' | 'blogs' | 'cms'
 
@@ -30,12 +34,15 @@ export default function OSPanel() {
   // Edit states
   const [editingCompany, setEditingCompany] = useState<any>(null)
   const [editingPlan, setEditingPlan] = useState<any>(null)
-  const [newPlan, setNewPlan] = useState({ name: '', price: '', billingCycle: 'monthly', features: '', effectiveDate: '', endDate: '' })
+  const [newPlan, setNewPlan] = useState(EMPTY_PLAN)
+  const [client, setClient] = useState({ companyName: '', adminName: '', adminEmail: '', plan: 'basic' })
   const [editingBlog, setEditingBlog] = useState<any>(null)
   const [newBlog, setNewBlog] = useState({ title: '', tag: '', body: '', published: false })
   const [ticketReply, setTicketReply] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [ok, setOk] = useState('')
+
+  useEffect(() => { if (router.query.tab === 'plans') setTab('plans') }, [router.query.tab])
 
   useEffect(() => {
     if (!loading && (!user || !isSuperAdmin(profile?.role))) router.push('/dashboard')
@@ -54,7 +61,7 @@ export default function OSPanel() {
       ])
       const comps = compSnap.docs.map(d => ({ id: d.id, ...d.data() }))
       setCompanies(comps)
-      setPlans(planSnap.docs.map(d => ({ id: d.id, ...d.data() })))
+      setPlans(mergePlans(planSnap.docs.map(d => ({ ...d.data(), id: d.id }))))
       setCohorts(cohortSnap.docs.map(d => ({ id: d.id, ...d.data() })))
       setInvoices(invoiceSnap.docs.map(d => ({ id: d.id, ...d.data() })))
       setTeam(teamSnap.docs.map(d => ({ id: d.id, ...d.data() })))
@@ -69,7 +76,8 @@ export default function OSPanel() {
       allTickets.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
       setTickets(allTickets)
 
-      const mrr = comps.filter(c => c.plan === 'advanced').length * 5000 + comps.filter(c => c.plan === 'pro').length * 2000
+      const defs = mergePlans(planSnap.docs.map(d => ({ ...d.data(), id: d.id })))
+      const mrr = Math.round(comps.reduce((sum: number, c: any) => { const p = defs.find(x => x.id === c.plan); return sum + (p ? p.price / (p.billingCycle === 'annual' ? 12 : 1) : 0) }, 0))
       setStats({ companies: comps.length, mrr, openTickets: allTickets.filter(t => t.status === 'open').length, activeUsers: 0 })
       setBusy(false)
     }
@@ -89,20 +97,24 @@ export default function OSPanel() {
 
   async function savePlan() {
     setSaving(true)
-    const planData = {
-      name: newPlan.name, price: parseFloat(newPlan.price) || 0, billingCycle: newPlan.billingCycle,
-      features: newPlan.features.split('\n').filter(Boolean),
-      effectiveDate: newPlan.effectiveDate || null, endDate: newPlan.endDate || null,
-      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-    }
-    if (editingPlan?.id) {
-      await updateDoc(doc(db, 'platform_plans', editingPlan.id), planData)
-      setPlans(prev => prev.map(p => p.id === editingPlan.id ? { id: editingPlan.id, ...planData } : p))
-    } else {
-      const ref = await addDoc(collection(db, 'platform_plans'), planData)
-      setPlans(prev => [...prev, { id: ref.id, ...planData }])
-    }
-    setEditingPlan(null); setNewPlan({ name: '', price: '', billingCycle: 'monthly', features: '', effectiveDate: '', endDate: '' }); done()
+    try {
+      const id = editingPlan?.id || newPlan.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-')
+      const planData = {
+        schema: 2, name: newPlan.name.trim(), price: parseFloat(newPlan.price) || 0, billingCycle: newPlan.billingCycle,
+        features: newPlan.features, employeeLimit: parseInt(newPlan.employeeLimit) || 0, updatedAt: new Date().toISOString(),
+      }
+      await setDoc(doc(db, 'platform_plans', id), planData)
+      setPlans(prev => mergePlans([...prev.filter(p => p.id !== id).map(p => ({ ...p, schema: 2 })), { id, ...planData }]))
+      setEditingPlan(null); setNewPlan(EMPTY_PLAN); done()
+    } catch (e: any) { alert(e.message); setSaving(false) }
+  }
+
+  async function addClient() {
+    setSaving(true)
+    try {
+      await apiPost('/api/clients', client)
+      alert('Client created and admin invited.'); window.location.reload()
+    } catch (e: any) { alert(e.message); setSaving(false) }
   }
 
   async function replyTicket(ticket: any) {
@@ -133,7 +145,7 @@ export default function OSPanel() {
     const num = `INV-${Date.now().toString().slice(-6)}`
     const comp = companies.find(c => c.id === companyId)
     await addDoc(collection(db, 'platform_invoices'), {
-      companyId, companyName, invoiceNumber: num, amount: comp?.plan === 'advanced' ? 5000 : 2000,
+      companyId, companyName, invoiceNumber: num, amount: plans.find(p => p.id === comp?.plan)?.price || 0,
       status: 'unpaid', period: new Date().toISOString().slice(0, 7),
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     })
@@ -217,6 +229,16 @@ export default function OSPanel() {
         {/* ── Companies ── */}
         {tab === 'companies' && (
           <div>
+            <div className="card mb-4">
+              <h3 className="section-title mb-3">Add client</h3>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                {([['companyName', 'Company name'], ['adminName', 'Admin name'], ['adminEmail', 'Admin email']] as const).map(([k, label]) => (
+                  <input key={k} className="input" style={{ flex: 1, minWidth: 180 }} placeholder={label} value={client[k]} onChange={e => setClient(c => ({ ...c, [k]: e.target.value }))} />
+                ))}
+                <select className="input" style={{ width: 130 }} value={client.plan} onChange={e => setClient(c => ({ ...c, plan: e.target.value }))}>{plans.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+                <button className="btn btn-primary btn-sm" disabled={saving || !client.companyName || !client.adminEmail} onClick={addClient}>+ Add client</button>
+              </div>
+            </div>
             {editingCompany && (
               <div className="card mb-4" style={{ border: '1px solid var(--accent)', background: 'rgba(45,95,168,0.04)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
@@ -227,7 +249,7 @@ export default function OSPanel() {
                   <div><label className="label">Company Name</label><input className="input" value={editingCompany.name || ''} onChange={e => setEditingCompany((c: any) => ({ ...c, name: e.target.value, companyName: e.target.value }))} /></div>
                   <div><label className="label">Plan</label>
                     <select className="input" value={editingCompany.plan || 'basic'} onChange={e => setEditingCompany((c: any) => ({ ...c, plan: e.target.value }))}>
-                      {['basic', 'pro', 'advanced', ...plans.map(p => p.name)].filter((v, i, a) => a.indexOf(v) === i).map(p => <option key={p}>{p}</option>)}
+                      {plans.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                     </select>
                   </div>
                   <div><label className="label">Contact Email</label><input className="input" value={editingCompany.contactEmail || ''} onChange={e => setEditingCompany((c: any) => ({ ...c, contactEmail: e.target.value }))} /></div>
@@ -245,7 +267,6 @@ export default function OSPanel() {
                 <div style={{ marginTop: 16, display: 'flex', gap: 10 }}>
                   <button onClick={saveCompany} disabled={saving} className="btn btn-primary btn-sm">{saving ? '⏳...' : '💾 Save Changes'}</button>
                   <button onClick={() => generateInvoice(editingCompany.id, editingCompany.name)} className="btn btn-ghost btn-sm">$ Generate Invoice</button>
-                  <a href={`/admin/companies/${editingCompany.id}`} className="btn btn-ghost btn-sm" target="_blank">↗ View as Admin</a>
                 </div>
               </div>
             )}
@@ -278,43 +299,45 @@ export default function OSPanel() {
         {tab === 'plans' && (
           <div>
             <div className="card mb-4">
-              <h3 className="section-title mb-4">{editingPlan ? 'Edit Plan' : 'Create New Plan'}</h3>
+              <h3 className="section-title mb-4">{editingPlan ? `Edit ${editingPlan.name}` : 'Create New Plan'}</h3>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                <div><label className="label">Plan Name *</label><input className="input" value={newPlan.name} onChange={e => setNewPlan(p => ({ ...p, name: e.target.value }))} placeholder="Pro, Enterprise..." /></div>
-                <div><label className="label">Price (₹/month)</label><input type="number" className="input" value={newPlan.price} onChange={e => setNewPlan(p => ({ ...p, price: e.target.value }))} /></div>
+                <div><label className="label">Plan Name *</label><input className="input" value={newPlan.name} onChange={e => setNewPlan(p => ({ ...p, name: e.target.value }))} /></div>
+                <div><label className="label">Price (₹)</label><input type="number" className="input" value={newPlan.price} onChange={e => setNewPlan(p => ({ ...p, price: e.target.value }))} /></div>
                 <div><label className="label">Billing Cycle</label>
                   <select className="input" value={newPlan.billingCycle} onChange={e => setNewPlan(p => ({ ...p, billingCycle: e.target.value }))}>
                     <option value="monthly">Monthly</option><option value="annual">Annual</option>
                   </select>
                 </div>
-                <div><label className="label">Effective Date</label><input type="date" className="input" value={newPlan.effectiveDate} onChange={e => setNewPlan(p => ({ ...p, effectiveDate: e.target.value }))} /></div>
-                <div><label className="label">End Date (blank = no expiry)</label><input type="date" className="input" value={newPlan.endDate} onChange={e => setNewPlan(p => ({ ...p, endDate: e.target.value }))} /></div>
+                <div><label className="label">Employee limit (blank = unlimited)</label><input type="number" className="input" value={newPlan.employeeLimit} onChange={e => setNewPlan(p => ({ ...p, employeeLimit: e.target.value }))} /></div>
               </div>
               <div style={{ marginTop: 12 }}>
-                <label className="label">Features (one per line)</label>
-                <textarea className="input" rows={6} value={newPlan.features} onChange={e => setNewPlan(p => ({ ...p, features: e.target.value }))} placeholder="Unlimited grants&#10;Employee portal&#10;Reports&#10;Audit logs&#10;Custom email templates" />
+                <label className="label">Features included</label>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
+                  {FEATURES.map(f => (
+                    <label key={f.key} style={{ fontSize: 13, display: 'flex', gap: 6 }}>
+                      <input type="checkbox" checked={newPlan.features.includes(f.key)} onChange={e => setNewPlan(p => ({ ...p, features: e.target.checked ? [...p.features, f.key] : p.features.filter(x => x !== f.key) }))} />{f.label}
+                    </label>
+                  ))}
+                </div>
               </div>
               <div style={{ marginTop: 14, display: 'flex', gap: 10 }}>
-                <button onClick={savePlan} disabled={saving || !newPlan.name} className="btn btn-primary btn-sm">{saving ? '⏳...' : editingPlan ? '💾 Update Plan' : '+ Create Plan'}</button>
-                {editingPlan && <button onClick={() => { setEditingPlan(null); setNewPlan({ name: '', price: '', billingCycle: 'monthly', features: '', effectiveDate: '', endDate: '' }) }} className="btn btn-ghost btn-sm">Cancel</button>}
+                <button onClick={savePlan} disabled={saving || !newPlan.name.trim()} className="btn btn-primary btn-sm">{editingPlan ? 'Update Plan' : '+ Create Plan'}</button>
+                {editingPlan && <button onClick={() => { setEditingPlan(null); setNewPlan(EMPTY_PLAN) }} className="btn btn-ghost btn-sm">Cancel</button>}
               </div>
             </div>
             <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
               <table className="tbl">
-                <thead><tr><th>Plan</th><th>Price</th><th>Cycle</th><th>Effective</th><th>Ends</th><th>Features</th><th>Actions</th></tr></thead>
+                <thead><tr><th>Plan</th><th>Price</th><th>Employees</th><th>Features</th><th>Actions</th></tr></thead>
                 <tbody>
                   {plans.map((p: any) => (
                     <tr key={p.id}>
                       <td><strong>{p.name}</strong></td>
-                      <td>{fmtC(p.price || 0)}</td>
-                      <td><span className="badge badge-muted">{p.billingCycle}</span></td>
-                      <td style={{ fontSize: 12 }}>{fmtDate(p.effectiveDate) || '—'}</td>
-                      <td style={{ fontSize: 12 }}>{fmtDate(p.endDate) || 'No expiry'}</td>
-                      <td style={{ fontSize: 11, color: 'var(--text3)' }}>{Array.isArray(p.features) ? `${p.features.length} features` : '—'}</td>
-                      <td><button onClick={() => { setEditingPlan(p); setNewPlan({ name: p.name, price: String(p.price || ''), billingCycle: p.billingCycle || 'monthly', features: (p.features || []).join('\n'), effectiveDate: p.effectiveDate || '', endDate: p.endDate || '' }) }} className="btn btn-ghost btn-xs">Edit</button></td>
+                      <td>{priceLabel(p)}</td>
+                      <td>{p.employeeLimit || 'Unlimited'}</td>
+                      <td style={{ fontSize: 11 }}>{FEATURES.filter(f => p.features.includes(f.key)).map(f => f.label).join(', ')}</td>
+                      <td><button className="btn btn-ghost btn-xs" onClick={() => { setEditingPlan(p); setNewPlan({ name: p.name, price: String(p.price), billingCycle: p.billingCycle, features: p.features, employeeLimit: p.employeeLimit ? String(p.employeeLimit) : '' }) }}>Edit</button></td>
                     </tr>
                   ))}
-                  {plans.length === 0 && <tr><td colSpan={7} style={{ textAlign: 'center', padding: 32, color: 'var(--text3)' }}>No plans defined yet</td></tr>}
                 </tbody>
               </table>
             </div>

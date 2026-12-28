@@ -1,16 +1,25 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    match /logos/{companyId}/{filename} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null;
+    function me() { return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data; }
+    function superAdmin() { return request.auth != null && me().role == 'superAdmin'; }
+    function member(c) { return request.auth != null && me().companyId == c && me().get('isActive', true) != false; }
+    function staff(c) { return member(c) && me().role != 'employee'; }
+    function safe() { return request.resource.size < 10 * 1024 * 1024; }
+
+    // Logos and signature images
+    match /companies/{companyId}/{file} {
+      allow read: if member(companyId) || superAdmin();
+      allow write: if (staff(companyId) || superAdmin()) && safe();
     }
-    match /signed-letters/{companyId}/{filename} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null;
+    match /companies/{companyId}/branding/{file} {
+      allow read: if member(companyId) || superAdmin();
+      allow write: if (staff(companyId) || superAdmin()) && safe();
     }
-    match /{allPaths=**} {
-      allow read, write: if request.auth != null;
+    // Signed letters, templates, valuation reports: staff only
+    match /companies/{companyId}/{folder}/{rest=**} {
+      allow read: if staff(companyId) || superAdmin();
+      allow write: if (staff(companyId) || superAdmin()) && safe();
     }
   }
 }

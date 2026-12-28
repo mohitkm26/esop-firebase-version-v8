@@ -8,6 +8,7 @@ import { usePlan } from '@/lib/plan-context'
 import Layout from '@/components/layout/Layout'
 import { fmtDate, fmtN, fmtC, today, computeVesting, computeVestingStatus, validateExercise, parseFlexDate } from '@/lib/utils'
 import { logAudit } from '@/lib/audit'
+import { apiPost } from '@/lib/api'
 import { canEdit } from '@/lib/roles'
 import GrantLetterView from '@/components/GrantLetterView'
 
@@ -279,6 +280,14 @@ export default function GrantDetail() {
           <div className="card mb-4">
             <h3 className="section-title mb-3">Actions</h3>
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              {['draft', 'issued', 'pending_acceptance', 'pending_signatory_approval'].includes(grant.status) && (
+                <button disabled={saving} className="btn btn-secondary btn-sm" onClick={async () => {
+                  setSaving(true)
+                  try { const r = await apiPost('/api/send-email', { type: 'grant', grantId: id, companyId }); setGrant((g: any) => ({ ...g, status: r.status })); alert('Email sent.') }
+                  catch (e: any) { alert(e.message) }
+                  setSaving(false)
+                }}>✉ Send grant email</button>
+              )}
               {grant.status === 'draft' && <button onClick={() => updateStatus('issued')} disabled={saving} className="btn btn-primary btn-sm">→ Issue Grant</button>}
               {['draft', 'issued', 'pending_acceptance', 'pending_signatory_approval'].includes(grant.status) && (
                 <button onClick={() => setShowAcceptModal(true)} className="btn btn-success btn-sm">✓ Mark Accepted (offline signed)</button>

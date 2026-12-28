@@ -7,16 +7,16 @@ import { usePlan } from '@/lib/plan-context'
 import Layout from '@/components/layout/Layout'
 import { logAudit } from '@/lib/audit'
 import { today } from '@/lib/utils'
-import { createInviteRecord, sendInviteEmail } from '@/lib/invites'
+import { apiPost } from '@/lib/api'
 
 export default function NewEmployee() {
   const { user, profile, loading } = useAuth()
-  const { companyId } = usePlan()
+  const { companyId, planDef } = usePlan()
   const router = useRouter()
   const [saving, setSaving] = useState(false)
   const [form, setForm] = useState({
     name:'', email:'', employeeId:'', department:'', designation:'',
-    personal_id:'', joiningDate: today(), esopEligible: true,
+    personal_id:'', personal_email:'', joiningDate: today(), esopEligible: true,
   })
 
   useEffect(() => { if (!loading && !user) router.replace('/login') }, [user, loading])
@@ -29,6 +29,10 @@ export default function NewEmployee() {
       // Check for duplicate email
       const dup = await getDocs(query(collection(db,'companies',companyId,'employees'), where('email','==',form.email.toLowerCase())))
       if (!dup.empty) { alert('An employee with this email already exists.'); setSaving(false); return }
+      if (planDef.employeeLimit) {
+        const all = await getDocs(collection(db,'companies',companyId,'employees'))
+        if (all.size >= planDef.employeeLimit) { alert(`Your plan allows ${planDef.employeeLimit} employees. Please upgrade.`); setSaving(false); return }
+      }
       const normalizedPersonalId = form.personal_id.trim().toLowerCase()
       if (normalizedPersonalId) {
         const dupPersonalId = await getDocs(query(collection(db,'companies',companyId,'employees'), where('personal_id','==',normalizedPersonalId)))
@@ -37,41 +41,11 @@ export default function NewEmployee() {
 
       const now = serverTimestamp()
       const docRef = await addDoc(collection(db,'companies',companyId,'employees'), {
-        ...form, email: form.email.toLowerCase(), personal_id: normalizedPersonalId || null, companyId,
+        ...form, email: form.email.toLowerCase(), personal_email: form.personal_email.trim().toLowerCase(), personal_id: normalizedPersonalId || null, companyId,
         status:'active', createdAt: now, updatedAt: now, createdBy: user!.uid,
       })
-      const invite = await createInviteRecord(db, {
-        companyId,
-        email: form.email.toLowerCase(),
-        role: 'employee',
-        invitedBy: user!.uid,
-        inviteKind: 'employee',
-        employeeId: docRef.id,
-      })
-      const emailResult = await sendInviteEmail({
-        email: form.email.toLowerCase(),
-        role: 'employee',
-        inviteLink: invite.inviteLink,
-        tempPassword: invite.tempPassword,
-        inviteKind: 'employee',
-        companyId,
-        employeeName: form.name,
-      })
-
-      await addDoc(collection(db,'companies',companyId,'auditLogs'), {
-        action: 'employee_invite_sent',
-        companyId,
-        actorUserId: user!.uid,
-        actorEmail: profile?.email || '',
-        entityType: 'invite',
-        entityId: invite.id,
-        createdAt: now,
-        metadata: {
-          employeeId: docRef.id,
-          inviteLink: invite.inviteLink,
-          emailStatus: emailResult.status,
-        },
-      })
+      try { await apiPost('/api/invite', { employeeId: docRef.id, companyId }) }
+      catch (e: any) { alert('Employee saved, but the invite email failed: ' + e.message) }
       await logAudit({ companyId, userId:user!.uid, userEmail:profile?.email||'', action:'employee_created', entityType:'employee', entityId:docRef.id, entityLabel:form.name, after:form })
       router.push(`/employees/${docRef.id}`)
     } catch(e:any) { alert(e.message) }
@@ -97,6 +71,10 @@ export default function NewEmployee() {
               <div>
                 <label className="label">Email *</label>
                 <input type="email" className="input" value={form.email} onChange={e=>F('email')(e.target.value)} placeholder="rahul@company.com"/>
+              </div>
+              <div>
+                <label className="label">Personal Email (optional)</label>
+                <input type="email" className="input" value={form.personal_email} onChange={e=>F('personal_email')(e.target.value)} placeholder="Also receives the invite and grant emails"/>
               </div>
             </div>
             <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:14 }}>

@@ -8,17 +8,17 @@ import { signOut } from 'firebase/auth'
 import { canAdmin, canFinance, canAudit, isSuperAdmin, isEmployeeOnly } from '@/lib/roles'
 import NotificationBell from '@/components/ui/NotificationBell'
 import UpgradeModal from '@/components/UpgradeModal'
-import { isPlanGated } from '@/lib/feature-gate'
+import type { Feature } from '@/lib/plans'
 
 const MAIN_NAV = [
   { href: '/dashboard',      icon: '⊟', label: 'Dashboard' },
   { href: '/employees',      icon: '⊡', label: 'Employees' },
   { href: '/grants',         icon: '◈', label: 'Grants' },
   { href: '/upload',         icon: '⊕', label: 'Bulk Upload' },
-  { href: '/valuation',      icon: '◆', label: 'Valuations',   gate: 'pro' as const },
-  { href: '/esop-cost',      icon: '∑', label: 'ESOP Cost',    gate: 'advanced' as const },
-  { href: '/reports',        icon: '≋', label: 'Reports',      gate: 'pro' as const },
-  { href: '/audit',          icon: '☑', label: 'Audit Log',    gate: 'advanced' as const },
+  { href: '/valuation',      icon: '◆', label: 'Valuations',   gate: 'valuation' as const },
+  { href: '/esop-cost',      icon: '∑', label: 'ESOP Cost',    gate: 'esop_cost' as const },
+  { href: '/reports',        icon: '≋', label: 'Reports',      gate: 'reports' as const },
+  { href: '/audit',          icon: '☑', label: 'Audit Log',    gate: 'audit_logs' as const },
 ]
 
 const ADMIN_NAV = [
@@ -32,7 +32,7 @@ interface Props { children: ReactNode; title?: string }
 
 export default function Layout({ children, title }: Props) {
   const { profile, effectiveRole, canSwitchProfiles, employeeView, switchProfileView } = useAuth()
-  const { plan, companyData } = usePlan()
+  const { plan, plans, can, companyData } = usePlan()
   const router = useRouter()
   const [mobileOpen, setMobileOpen] = useState(false)
   const [theme, setTheme] = useState<'light' | 'dark'>('light')
@@ -53,7 +53,8 @@ export default function Layout({ children, title }: Props) {
 
   const role = effectiveRole || profile?.role || ''
   const planColor = PLAN_COLORS[plan]
-  const isGated = (gate?: 'pro' | 'advanced') => gate ? isPlanGated(plan, gate) : false
+  const isGated = (gate?: Feature) => gate ? !can(gate) : false
+  const requiredPlan = (f: Feature) => (plans.find(p => p.features.includes(f))?.id === 'pro' ? 'pro' : 'advanced') as 'pro' | 'advanced'
 
   const Sidebar = () => (
     <aside className="sidebar">
@@ -84,10 +85,10 @@ export default function Layout({ children, title }: Props) {
               return (
                 <Link key={n.href} href={n.href} className={`sidebar-link${active ? ' active' : ''}`}
                   style={locked ? { opacity: 0.45 } : {}}
-                  onClick={e => { if (!locked || !n.gate) return; e.preventDefault(); setUpgradeRequiredPlan(n.gate) }}>
+                  onClick={e => { if (!locked || !n.gate) return; e.preventDefault(); setUpgradeRequiredPlan(requiredPlan(n.gate)) }}>
                   <span style={{ fontSize: 13, width: 18, textAlign: 'center', flexShrink: 0 }}>{n.icon}</span>
                   <span style={{ flex: 1 }}>{n.label}</span>
-                  {locked && <span style={{ fontSize: 8, fontWeight: 700, padding: '1px 5px', borderRadius: 4, background: 'rgba(200,146,42,0.1)', color: 'var(--accent)', border: '1px solid rgba(200,146,42,0.2)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>{n.gate === 'advanced' ? 'ADV' : 'PRO'}</span>}
+                  {locked && <span style={{ fontSize: 8, fontWeight: 700, padding: '1px 5px', borderRadius: 4, background: 'rgba(200,146,42,0.1)', color: 'var(--accent)', border: '1px solid rgba(200,146,42,0.2)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>{requiredPlan(n.gate!) === 'advanced' ? 'ADV' : 'PRO'}</span>}
                 </Link>
               )
             })}
@@ -188,7 +189,7 @@ export default function Layout({ children, title }: Props) {
           {children}
         </main>
       </div>
-      {upgradeRequiredPlan && <UpgradeModal requiredPlan={upgradeRequiredPlan} onClose={() => setUpgradeRequiredPlan(null)} />}
+      {upgradeRequiredPlan && <UpgradeModal open requiredPlan={upgradeRequiredPlan} onClose={() => setUpgradeRequiredPlan(null)} />}
     </div>
   )
 }

@@ -8,12 +8,14 @@ import Layout from '@/components/layout/Layout'
 import Link from 'next/link'
 import { fmtDate, fmtN, today, computeVesting } from '@/lib/utils'
 import { logAudit } from '@/lib/audit'
+import { apiPost } from '@/lib/api'
+import GrantLetterView from '@/components/GrantLetterView'
 
 export default function EmployeeDetail() {
   const router = useRouter()
   const { id } = router.query as { id: string }
   const { user, profile } = useAuth()
-  const { companyId } = usePlan()
+  const { companyId, companyData } = usePlan()
   const [emp, setEmp]         = useState<any>(null)
   const [grants, setGrants]   = useState<any[]>([])
   const [exercises, setExercises] = useState<any[]>([])
@@ -23,6 +25,19 @@ export default function EmployeeDetail() {
   const [saving, setSaving]   = useState(false)
   const [busy, setBusy]       = useState(true)
   const [exitDate, setExitDate] = useState('')
+  const [letter, setLetter]   = useState<{ grant: any; vesting: any[] } | null>(null)
+  const [letterBusy, setLetterBusy] = useState('')
+
+  async function openLetter(grant: any) {
+    if (!companyId) return
+    setLetterBusy(grant.id)
+    try {
+      const snap = await getDocs(query(collection(db,'companies',companyId,'vestingEvents'), where('grantId','==',grant.id)))
+      const vesting = snap.docs.map(d=>({id:d.id,...d.data()} as any)).filter(v => v.optionsCount > 0)
+      setLetter({ grant, vesting })
+    } catch (e: any) { alert('Could not load the grant letter: ' + e.message) }
+    setLetterBusy('')
+  }
 
   useEffect(() => {
     if (!id || !companyId) return
@@ -54,7 +69,7 @@ export default function EmployeeDetail() {
         }
       }
 
-      const nextForm = { ...form, personal_id: normalizedPersonalId || null }
+      const nextForm = { ...form, email: (form.email || '').trim().toLowerCase(), personal_email: (form.personal_email || '').trim().toLowerCase(), personal_id: normalizedPersonalId || null }
       await updateDoc(doc(db,'companies',companyId,'employees',id), { ...nextForm, updatedAt: serverTimestamp() })
       await logAudit({ companyId, userId:user!.uid, userEmail:profile?.email||'', action:'employee_updated', entityType:'employee', entityId:id, entityLabel:nextForm.name, before, after:nextForm })
       setEmp({ ...nextForm }); setForm(nextForm); setEditing(false)
@@ -96,7 +111,10 @@ export default function EmployeeDetail() {
           <div style={{ display:'flex', gap:8 }}>
             <span className={`badge ${emp.status==='exited'?'badge-red':'badge-green'}`}>{emp.status||'active'}</span>
             {emp.status !== 'exited' && !editing && (
-              <button onClick={()=>setEditing(true)} className="btn btn-secondary btn-sm">Edit</button>
+              <>
+                <button onClick={async()=>{ try { await apiPost('/api/invite', { employeeId: id, companyId }); alert('Invite emailed.') } catch (e:any) { alert(e.message) } }} className="btn btn-secondary btn-sm">Send invite</button>
+                <button onClick={()=>setEditing(true)} className="btn btn-secondary btn-sm">Edit</button>
+              </>
             )}
           </div>
         </div>
@@ -105,7 +123,7 @@ export default function EmployeeDetail() {
         <div className="card mb-4">
           {editing ? (
             <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:14 }}>
-              {[['name','Name'],['email','Email'],['employeeId','Employee ID'],['personal_id','Personal ID'],['department','Department'],['designation','Designation'],['joiningDate','Joining Date']].map(([k,label]) => (
+              {[['name','Name'],['email','Email'],['personal_email','Personal Email'],['employeeId','Employee ID'],['personal_id','Personal ID'],['department','Department'],['designation','Designation'],['joiningDate','Joining Date']].map(([k,label]) => (
                 <div key={k}>
                   <label className="label">{label}</label>
                   <input type={k==='joiningDate'?'date':'text'} className="input" value={form[k]||''} onChange={e=>setForm((f:any)=>({...f,[k]:e.target.value}))}/>
@@ -118,7 +136,7 @@ export default function EmployeeDetail() {
             </div>
           ) : (
             <div style={{ display:'grid', gridTemplateColumns:'repeat(3,1fr)', gap:16 }}>
-              {[['Email',emp.email],['Personal ID',emp.personal_id||'—'],['Department',emp.department||'—'],['Designation',emp.designation||'—'],['Joining Date',fmtDate(emp.joiningDate)],['Employee ID',emp.employeeId||'—'],['Exit Date',emp.exitDate?fmtDate(emp.exitDate):'—']].map(([k,v]) => (
+              {[['Email',emp.email],['Personal Email',emp.personal_email||'—'],['Personal ID',emp.personal_id||'—'],['Department',emp.department||'—'],['Designation',emp.designation||'—'],['Joining Date',fmtDate(emp.joiningDate)],['Employee ID',emp.employeeId||'—'],['Exit Date',emp.exitDate?fmtDate(emp.exitDate):'—']].map(([k,v]) => (
                 <div key={k}><div className="text-xs text-muted" style={{ marginBottom:2 }}>{k}</div><div style={{ fontWeight:600, fontSize:13 }}>{v}</div></div>
               ))}
             </div>
@@ -170,11 +188,31 @@ export default function EmployeeDetail() {
                     <td>{g.grantType||'—'}</td>
                     <td>{fmtN(g.totalOptions||0)}</td>
                     <td><span className={STATUS_BADGE[g.status]||'badge badge-muted'}>{g.status||'—'}</span></td>
-                    <td><Link href={`/grants/${g.id}`} className="btn btn-ghost btn-xs">View →</Link></td>
+                    <td style={{ whiteSpace:'nowrap' }}>
+                      {g.acceptedAt && (g.signedLetterUrl
+                        ? <a href={g.signedLetterUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-xs">Signed Letter</a>
+                        : <button onClick={()=>openLetter(g)} disabled={letterBusy===g.id} className="btn btn-secondary btn-xs">{letterBusy===g.id?'Loading...':'Signed Letter'}</button>
+                      )}
+                      <Link href={`/grants/${g.id}`} className="btn btn-ghost btn-xs">View →</Link>
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {letter && (
+          <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.72)', display:'flex', alignItems:'center', justifyContent:'center', zIndex:100, padding:20 }}>
+            <div style={{ width:'100%', maxWidth:980, maxHeight:'92vh', overflow:'auto', background:'var(--bg)', border:'1px solid var(--border)', borderRadius:14 }}>
+              <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', padding:'12px 16px' }}>
+                <h3 className="section-title">Signed Grant Letter — {letter.grant.grantNumber}</h3>
+                <button onClick={()=>setLetter(null)} className="btn btn-ghost btn-sm">✕ Close</button>
+              </div>
+              <div style={{ padding:16 }}>
+                <GrantLetterView grant={letter.grant} employee={emp} company={companyData} vestingEvents={letter.vesting} companyId={companyId || undefined} readOnly />
+              </div>
+            </div>
           </div>
         )}
 
